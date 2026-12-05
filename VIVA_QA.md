@@ -40,7 +40,10 @@ Serialized size measures stored index bytes. Runtime memory also includes alloca
 Balanced minimizes median latency divided by recall subject to the target. Maximum speed minimizes median latency subject to the target. Maximum recall enforces full recall, with median latency breaking ties.
 
 **14. What was the local HNSW result?**  
-Windows Application Control blocked the FAISS DLL on the measurement host. HNSW was reported as unavailable. The recorded results come from real NumPy Flat and IVF searches.
+Windows Application Control blocked FAISS and the USearch native extension on the measurement host. The project ran its built-in HNSW graph search through Python and NumPy, so its measurements include all three indexes. Review the recorded CSV for the result of each workload.
 
 **15. What limits the conclusions?**  
 The embeddings and queries are synthetic, the search budget is finite, and the workload runs on one CPU host. A deployment decision should be evaluated on representative embeddings, queries, and hardware.
+
+**16. How do you interpret a negative latency improvement?**  
+It means the candidate's measured median latency was higher than Flat's on the same queries. A positive value indicates a reduction. Recall changes are in percentage points.

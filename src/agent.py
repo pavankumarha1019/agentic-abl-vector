@@ -61,9 +61,8 @@ class IndexOptimizerAgent:
 
     def explain(self, chosen: BenchmarkResult, objective: str) -> str:
         return (
-            f"**{chosen.index_name}** ({chosen.parameters}) serves the goal to {objective}. "
-            f"It measured {chosen.recall:.1%} recall and {chosen.latency_ms:.4f} ms median "
-            f"single-query latency, with {chosen.throughput_qps:,.0f} queries/s in batch search."
+            f"**{chosen.parameters}** recovered {chosen.recall:.1%} of the exact neighbors "
+            f"on held-out queries. A typical search took {chosen.latency_ms:.4f} ms."
         )
 
     def optimize(self, vectors: np.ndarray, queries: np.ndarray, *, goal: str = "Balanced",
@@ -97,6 +96,10 @@ class IndexOptimizerAgent:
         held_out = suite.prepare_queries(queries[split:])
 
         def measure(name: str, lists: int = 0, width: int = 0) -> BenchmarkResult:
+            settings = f" (nlist={lists}, nprobe={width})" if name == IVF else ""
+            if name == HNSW:
+                settings = f" (efSearch={width})"
+            log(f"Act | Benchmark {name}{settings} on the tuning queries.")
             result = suite.measure(name, tuning, lists, width)
             trials.append(result)
             log(f"Measure | {name} ({result.backend}, {result.parameters}) → "
@@ -124,12 +127,13 @@ class IndexOptimizerAgent:
 
         provisional = self.recommend(families, strategy, target)
         if goal == "Maximum recall":
-            rule = "Highest recall, with median latency breaking ties"
+            rule = "The agent looked for full recall and used median search time to break ties."
         elif goal == "Maximum speed":
-            rule = "Lowest median latency among candidates meeting the target"
+            rule = "The agent chose the shortest median search time among configurations that met the recall target."
         else:
-            rule = "Lowest median-latency-to-recall ratio among candidates meeting the target"
-        log(f"Decide | {rule}. Tuning winner is {provisional.index_name} ({provisional.parameters}).")
+            rule = ("Among configurations that met the recall target, the agent divided median search time "
+                    "by recall and chose the lowest score.")
+        log(f"Decide | {rule} Tuning winner is {provisional.index_name} ({provisional.parameters}).")
 
         validation = []
         for result in families:
@@ -146,7 +150,9 @@ class IndexOptimizerAgent:
                         f"held-out recall. The agent fell back to Flat to meet the {target:.0%} target.")
             selected = validation[0]
         else:
-            decision = f"{rule} on tuning queries. The winner met the {target:.0%} held-out recall target."
+            decision = (f"{rule} The winner measured {provisional.recall:.1%} recall at "
+                        f"{provisional.latency_ms:.4f} ms during tuning and met the {target:.0%} "
+                        "recall target on held-out queries.")
 
         comparison = validation[0] if selected.index_name != FLAT else min(
             validation[1:], key=lambda r: r.latency_ms,
@@ -170,10 +176,10 @@ class IndexOptimizerAgent:
             result = measure(name, nlist, width)
             if result.recall >= target:
                 passed = width
-                reason = f"met {target:.0%} recall; try a narrower search"
+                reason = f"met the {target:.0%} target. A narrower search may reduce latency."
             else:
                 failed = width
-                reason = f"missed {target:.0%} recall; widen the search"
+                reason = f"missed the {target:.0%} target. A wider search can recover more neighbors."
 
             if attempt + 1 == MAX_TRIALS_PER_BUILD:
                 break
@@ -187,5 +193,5 @@ class IndexOptimizerAgent:
                 next_width = min(maximum, width * 2)
 
             log(f"Refine | {name} {'nprobe' if name == IVF else 'efSearch'} "
-                f"{width} → {next_width}. The measured recall {reason}.")
+                f"{width} → {next_width}. Recall of {result.recall:.1%} {reason}")
             width = next_width

@@ -10,22 +10,20 @@
    .\.venv\Scripts\python.exe -m streamlit run app.py --server.address=127.0.0.1 --server.port=8501
    ```
 
-2. Open [the dashboard](http://127.0.0.1:8501). The sidebar shows whether HNSW is available. For a three-way comparison, check that `.\.venv\Scripts\python.exe -c "import faiss; print(faiss.IndexHNSWFlat)"` succeeds on the demo machine.
-3. Keep [benchmark_results.csv](benchmark_results.csv) and [report.md](report.md) available as the written record of the earlier experiments.
+2. Open [the dashboard](http://127.0.0.1:8501). On this computer the sidebar shows **HNSW backend · NumPy**. The HNSW row measures a real layered graph search.
+3. Have the [recorded CSV](benchmark_results.csv) and [project report](report.md) available as evidence.
 
 ## Five-minute walkthrough
 
-1. **Introduce the use case.** Explain that a search feature over document embeddings needs fast nearest-neighbor retrieval and a measurable recall target. Flat provides the exact reference.
-2. **Run Balanced.** Select 5,000 document vectors, 64 dimensions, Balanced, and leave advanced settings at their defaults. Select **Run optimizer**.
-3. **Explain the recommendation.** Read the selected family and parameter values. Compare recall, median latency, batch throughput, and serialized size. Point out P95 and build time in **Index comparison**.
-4. **Show the agent adapting.** Open **Tuning trials** and hover over IVF points to read their `nlist` and `nprobe`. In **Execution log**, find a **Refine** entry and read its measured reason for changing width. Show the decision followed by held-out validation.
-5. **Change the objective.** Run **Maximum recall** and point out the 100% target. Run **Maximum speed** with 1,000 vectors and 32 dimensions to show how small workloads can favor exact search. Use the measured winner in your explanation.
-6. **Record the evidence.** Return to **Index comparison** and select **Download benchmark CSV**. The CSV marks which rows were used for tuning, which were held out, and which was selected.
+1. **Introduce the use case.** A search feature over embeddings needs quick top-k retrieval with a measurable recall target. Exact Flat supplies the reference answers.
+2. **Run all three indexes.** Select 1,000 document vectors, 32 dimensions, and **Balanced**. Keep the default advanced settings. Select **Run optimizer** and allow several seconds for graph construction and measurement.
+3. **Explain the recommendation.** Read the selected index and search parameters. In **Index comparison**, show the table of held-out results. Switch to **Change vs Flat** and choose **Median latency reduction (%)**. A positive latency value is a reduction in search time. A negative value means the candidate took longer than Flat. Flat is zero by definition.
+4. **Show how the agent adapts.** Open **Agent workflow** and hover over the Observe, Plan, Act, Evaluate, and Refine points. Expand **Read the refinement decisions** and show one measured reason for raising or lowering `nprobe` or `efSearch`. Open **Tuning trials** to see the resulting recall and latency trade-offs.
+5. **Change the objective.** Run **Maximum recall**, then show the 100% target in the decision. For a second workload, try 5,000 vectors and 64 dimensions. Use the values from the current run when explaining the winner. Latency and throughput vary with machine load.
+6. **Record the outcome.** Select **Download benchmark CSV**. Each row has tuning or held-out measurements, the backend, and its percentage change from Flat on the same query split.
 
-For the largest recorded experiment, choose 20,000 vectors, 256 dimensions, **Maximum speed**, and set **Minimum recall** to 50%. Use the results to discuss how the amount of search work and the observed benefit depend on the backend and workload.
+## If startup or native FAISS fails
 
-## If the connection or backend fails
+- If the connection is refused, confirm Streamlit is running. Use `Invoke-RestMethod http://127.0.0.1:8501/_stcore/health` and look for `ok`. If port 8501 is occupied, run on 8502 and use the printed address.
+- If the sidebar's **FAISS availability** shows an Application Control error, proceed with the demo. The NumPy backends include all three index families. A successful `import faiss` on an administrator-approved setup enables FAISS automatically after restarting Streamlit.
 
-- For a refused connection, confirm the terminal is still running Streamlit. Use `Invoke-RestMethod http://127.0.0.1:8501/_stcore/health` and look for `ok`. Open the IP address if `localhost` resolves differently.
-- If port 8501 is in use, rerun the launch command with `--server.port=8502` and use the printed URL.
-- If Windows Application Control blocks FAISS, continue the demo with NumPy Flat and IVF. The dashboard displays the HNSW skip reason. Use a machine with a working FAISS installation for three-way measurements.

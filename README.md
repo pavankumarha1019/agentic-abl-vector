@@ -1,42 +1,44 @@
 ﻿# Vector Database Query Performance & Indexing Optimizer
 
-An ABL2 project for tuning CPU-based vector search. Given a synthetic embedding workload and a recall or latency goal, the local agent benchmarks real indexes, adjusts their parameters from measured recall, and recommends a configuration with a held-out recall check.
+An ABL2 project for tuning CPU-based vector search. The local agent benchmarks Flat, IVF, and HNSW, adjusts search settings from measured recall, and validates its recommendation on a held-out query set.
 
 ## Run on Windows
 
-Open PowerShell in the project folder. The existing workspace already includes `.venv`. For a fresh checkout, first create it with `py -m venv .venv` using a Python version with a FAISS wheel for your platform.
+Open PowerShell in this folder. If `.venv` is missing, create it with `py -m venv .venv`.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m streamlit run app.py --server.address=127.0.0.1 --server.port=8501
 ```
 
-Keep that terminal running and open [the local dashboard](http://127.0.0.1:8501). This also serves [localhost:8501](http://localhost:8501) on systems that resolve localhost to IPv4. If port 8501 is occupied, use `--server.port=8502` and open the URL printed in the terminal. Verify server health with `Invoke-RestMethod http://127.0.0.1:8501/_stcore/health`.
+Open [the local dashboard](http://127.0.0.1:8501). Keep Streamlit's terminal running. If port 8501 is in use by another app, use `--server.port=8502`. The local health check is `Invoke-RestMethod http://127.0.0.1:8501/_stcore/health`.
 
 ## Run an experiment
 
-1. Set document count, embedding dimensions, and the optimization goal. The defaults are 5,000 vectors, 64 dimensions, and Balanced.
-2. Optionally adjust minimum recall, top-k, starting IVF list count, or starting HNSW search width under **Advanced tuning**.
-3. Select **Run optimizer**. The recommendation, parameter values, and metrics come from the current experiment.
-4. Open **Index comparison** for held-out metrics and CSV export, **Tuning trials** for all benchmarked configurations, and **Execution log** for the agent's decisions.
+1. Set the document count, dimensions, and optimization goal. For a quick three-way demo, choose 1,000 vectors and 32 dimensions.
+2. Select **Run optimizer**. The recommendation panel reports recall, latency, throughput, and serialized size, with changes relative to Flat on the same held-out queries.
+3. Open **Index comparison** and switch between **Measured values** and **Change vs Flat**. Positive latency and size percentages indicate reductions. Positive throughput percentages indicate gains. Recall change is measured in percentage points.
+4. Open **Tuning trials** for the configurations considered and **Agent workflow** for the chronological Observe, Plan, Act, Evaluate, and Refine stages. Hover over an event or expand the written decisions. Select **Download benchmark CSV** to save both query splits and their Flat-relative changes.
 
-| Goal | Selection on tuning queries |
+| Goal | Ranking on tuning queries |
 | --- | --- |
-| Balanced | Minimize median latency divided by recall among configurations meeting the target |
-| Maximum speed | Minimize median single-query latency among configurations meeting the target |
-| Maximum recall | Maximize recall, use median latency to break ties, and enforce 100% recall |
+| Balanced | Minimize median latency divided by recall among candidates meeting the target |
+| Maximum speed | Minimize median single-query latency among candidates meeting the target |
+| Maximum recall | Require 100% recall and use median latency to break ties |
 
-The agent runs an exact baseline, tries two effective IVF list counts when possible, and adjusts IVF `nprobe` and HNSW `efSearch` based on measured recall. It measures one candidate per family on separate held-out queries. If the tuning winner misses its recall target there, it selects exact Flat. See [architecture.md](architecture.md) for the loop and measurement details.
+The chosen candidate must meet the target again on held-out queries. If it misses, the agent recommends exact Flat.
 
-## Supported indexes
+## Windows compatibility and backends
 
-| Index | Runtime |
-| --- | --- |
-| Flat (Exact) | FAISS when available, NumPy otherwise |
-| IVF-Flat | FAISS when available, NumPy spherical k-means and inverted lists otherwise |
-| HNSW | FAISS with HNSW support |
+| Index | With an importable FAISS build | Built-in backend |
+| --- | --- | --- |
+| Flat (Exact) | FAISS FlatIP | NumPy exact scan |
+| IVF-Flat | FAISS IVF-Flat | NumPy spherical k-means and inverted-list search |
+| HNSW | FAISS HNSW-Flat | Python/NumPy layered graph search |
 
-An unavailable HNSW backend is shown in the interface and execution log. Windows Application Control blocked the FAISS DLL on the recorded test machine, so its experiments use NumPy Flat and IVF. Full three-way comparison requires an environment that can load FAISS. All data generation, indexing, measurements, and the interface run locally without an API key.
+The project works on this Windows 11 x64 machine with CPython 3.14.7 and the built-in backends. The installed FAISS 1.16.0 wheel has the matching `cp314-cp314-win_amd64` tag, but Windows Application Control blocked its unsigned `_swigfaiss.pyd` extension. FAISS also failed under CPython 3.11.9 here. The compatible USearch 2.26.6 wheel installed successfully, and Windows blocked its compiled extension on import as well. The built-in HNSW implementation uses the existing NumPy dependency. The sidebar shows the selected backend. [FAISS wheel metadata](https://pypi.org/project/faiss-cpu/1.16.0/#files) · [USearch wheel metadata](https://pypi.org/project/usearch/2.26.6/#files)
+
+On a machine where the administrator permits a compatible FAISS build, install it optionally with `.\.venv\Scripts\python.exe -m pip install "faiss-cpu>=1.8,<2"`. Check it using `.\.venv\Scripts\python.exe -c "import faiss; print(faiss.__version__, faiss.IndexHNSWFlat)"` and restart Streamlit. For managed devices, administrators can inspect the Code Integrity Operational log, especially block event 3077 and any correlated signing event 3089, to review a specific native build. The current app runs without any policy changes. [Microsoft App Control troubleshooting](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/appcontrol-debugging-and-troubleshooting)
 
 ## Verification and submission
 
@@ -46,8 +48,9 @@ An unavailable HNSW backend is shown in the interface and execution log. Windows
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-- [Demo guide](DEMO_GUIDE.md) has the live walkthrough and connection checks.
-- [Architecture](architecture.md) describes the agent, tools, and benchmark methodology.
-- [Project report](report.md) contains measurements, the evaluation, and the nine ABL2 requirements.
-- [Benchmark data](benchmark_results.csv) includes each trial and held-out row from the recorded experiments.
-- [Viva questions and answers](VIVA_QA.md) cover the implementation and results.
+- [Demo guide](DEMO_GUIDE.md)
+- [Architecture and metric definitions](architecture.md)
+- [Project report and nine ABL2 requirements](report.md)
+- [Recorded three-way benchmark data](benchmark_results.csv)
+- [Viva questions and answers](VIVA_QA.md)
+

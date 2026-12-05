@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from .hnsw import CONNECTIVITY, CONSTRUCTION_WIDTH, NumpyHNSW
+
 try:
     import faiss
 except (ImportError, OSError) as exc:
@@ -19,6 +21,8 @@ else:
 
 FLAT, IVF, HNSW = "Flat (Exact)", "IVF", "HNSW"
 REPEATS = 3
+FAISS_HNSW_M = 32
+FAISS_HNSW_CONSTRUCTION_WIDTH = 80
 
 
 @dataclass(frozen=True)
@@ -40,8 +44,24 @@ class BenchmarkResult:
         if self.index_name == IVF:
             return f"nlist={self.nlist}, nprobe={self.search_width}"
         if self.index_name == HNSW:
-            return f"M=32, efConstruction=80, efSearch={self.search_width}"
+            connectivity, width = (CONNECTIVITY, CONSTRUCTION_WIDTH) if self.backend == "NumPy" else (
+                FAISS_HNSW_M, FAISS_HNSW_CONSTRUCTION_WIDTH,
+            )
+            return f"M={connectivity}, efConstruction={width}, efSearch={self.search_width}"
         return "Exact scan"
+
+    def improvement_over(self, baseline: BenchmarkResult) -> dict[str, float | None]:
+        """Return signed percentage gains, with recall in percentage points."""
+        def percent(delta: float, reference: float) -> float | None:
+            return 100 * delta / reference if reference > 0 else None
+
+        return {
+            "latency_reduction_pct": percent(baseline.latency_ms - self.latency_ms, baseline.latency_ms),
+            "p95_reduction_pct": percent(baseline.p95_ms - self.p95_ms, baseline.p95_ms),
+            "throughput_gain_pct": percent(self.throughput_qps - baseline.throughput_qps, baseline.throughput_qps),
+            "size_reduction_pct": percent(baseline.index_bytes - self.index_bytes, baseline.index_bytes),
+            "recall_change_pp": 100 * (self.recall - baseline.recall),
+        }
 
 
 def normalize_rows(vectors: np.ndarray) -> None:
@@ -133,15 +153,16 @@ class _NumpyIVF:
 
 
 def supported_indexes() -> tuple[str, ...]:
-    indexes = (FLAT, IVF)
-    if faiss is not None and all(hasattr(faiss, attr) for attr in ("IndexHNSWFlat", "METRIC_INNER_PRODUCT")):
-        return (*indexes, HNSW)
-    return indexes
+    return FLAT, IVF, HNSW
 
 
-def _backend(name: str) -> str:
+def index_backend(name: str) -> str:
     if faiss is not None:
-        required = {FLAT: ("IndexFlatIP",), IVF: ("IndexFlatIP", "IndexIVFFlat"), HNSW: ("IndexHNSWFlat",)}
+        required = {
+            FLAT: ("IndexFlatIP",),
+            IVF: ("IndexFlatIP", "IndexIVFFlat", "METRIC_INNER_PRODUCT"),
+            HNSW: ("IndexHNSWFlat", "METRIC_INNER_PRODUCT"),
+        }
         if all(hasattr(faiss, attr) for attr in required[name]):
             return "FAISS"
     return "NumPy"
@@ -157,6 +178,9 @@ def _set_width(index: Any, name: str, width: int, nlist: int) -> int:
         index.nprobe = max(1, min(width, nlist))
         return index.nprobe
     if name == HNSW:
+        if isinstance(index, NumpyHNSW):
+            index.ef_search = max(1, width)
+            return index.ef_search
         index.hnsw.efSearch = max(1, width)
         return index.hnsw.efSearch
     return 0
@@ -166,8 +190,6 @@ def build_index(name: str, vectors: np.ndarray, nlist: int = 64, ef_search: int 
     """Build an index and time its construction, training and insertion."""
     if name not in (FLAT, IVF, HNSW):
         raise ValueError(f"Unknown index: {name}")
-    if name not in supported_indexes():
-        raise ValueError(f"{name} is unavailable: {FAISS_ERROR or 'FAISS HNSW support is missing.'}")
     vectors = np.ascontiguousarray(vectors, dtype=np.float32)
     if vectors.ndim != 2 or min(vectors.shape) == 0:
         raise ValueError("Vectors must be a nonempty two-dimensional array.")
@@ -177,7 +199,7 @@ def build_index(name: str, vectors: np.ndarray, nlist: int = 64, ef_search: int 
     if faiss is not None:
         faiss.omp_set_num_threads(1)
     start = time.perf_counter()
-    if _backend(name) == "FAISS":
+    if index_backend(name) == "FAISS":
         assert faiss is not None
         if name == FLAT:
             index = faiss.IndexFlatIP(dim)
@@ -185,13 +207,15 @@ def build_index(name: str, vectors: np.ndarray, nlist: int = 64, ef_search: int 
             index = faiss.IndexIVFFlat(faiss.IndexFlatIP(dim), dim, nlist, faiss.METRIC_INNER_PRODUCT)
             index.train(vectors)
         else:
-            index = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
-            index.hnsw.efConstruction = 80
+            index = faiss.IndexHNSWFlat(dim, FAISS_HNSW_M, faiss.METRIC_INNER_PRODUCT)
+            index.hnsw.efConstruction = FAISS_HNSW_CONSTRUCTION_WIDTH
         index.add(vectors)
     elif name == FLAT:
         index = _NumpyFlat(vectors)
-    else:
+    elif name == IVF:
         index = _NumpyIVF(vectors, nlist)
+    else:
+        index = NumpyHNSW(vectors)
     seconds = time.perf_counter() - start
     _set_width(index, name, ef_search, nlist)
     return index, seconds
@@ -229,7 +253,7 @@ class BenchmarkSuite:
         if name == HNSW:
             search_width = max(self.k, search_width)
         width = _set_width(index, name, search_width, nlist)
-        backend = _backend(name)
+        backend = index_backend(name)
 
         # Warm both paths. Time the batch separately from the single-request path.
         _, found = index.search(queries, self.k)

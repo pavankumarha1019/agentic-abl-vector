@@ -2,43 +2,42 @@
 
 ```mermaid
 flowchart TD
-    UI["Streamlit experiment form"] --> A["Agent reads workload and goal"]
-    A --> G["NumPy normalized embeddings and query split"]
-    G --> B["Benchmark tool builds exact ground truth"]
-    B --> T["Measure initial Flat, IVF and supported HNSW configurations"]
-    T --> O{"More search widths to try?"}
-    O -->|"Use measured recall to set the next width"| T
-    O -->|Stop| P["Rank candidates on tuning results"]
-    P --> V["Benchmark one candidate per family on held-out queries"]
-    V --> C{"Winner passes held-out recall target?"}
-    C -->|Yes| R["Recommend tuning winner"]
-    C -->|No| F["Recommend exact Flat"]
-    R --> D["Results, charts, CSV and execution log"]
-    F --> D
+    UI["Streamlit experiment form"] --> O["Observe workload and split queries"]
+    O --> P["Plan recall target and candidate settings"]
+    P --> A["Act: build an index or reuse it, then benchmark"]
+    A --> E["Evaluate measured recall and latency"]
+    E -->|"Another width to try"| T["Refine nprobe or efSearch"]
+    T --> A
+    E -->|"Tuning complete"| V["Rank on tuning queries and check held-out recall"]
+    V --> D["Recommend the validated winner or exact Flat"]
+    D --> R["Comparison, Flat-relative gains, event timeline and CSV"]
 ```
-
-## Components
 
 | Component | Responsibility |
 | --- | --- |
-| `app.py` | Collects workload settings. Displays the latest completed run, held-out comparison, tuning trials, and execution log. Exports measurements as CSV. |
-| `src/agent.py` | Chooses the next benchmark, narrows or widens searches using observed recall, ranks configurations, and records the decision. |
-| `src/benchmark.py` | Generates vectors, builds available indexes, derives exact reference IDs, measures each configuration, and computes metrics. |
-| `tests/` | Tests benchmark metrics, adaptive decisions, held-out fallback, and the dashboard interaction. |
+| `app.py` | Runs the experiment and displays held-out results, Flat-relative changes, tuning trials and chronological workflow events. |
+| `src/agent.py` | Plans benchmarks, adjusts search breadth from recall feedback, ranks configurations and records decisions. |
+| `src/benchmark.py` | Generates vectors, derives exact reference IDs, selects the backend, and measures index build and search behavior. |
+| `src/hnsw.py` | Builds and searches the Python/NumPy HNSW graph when a FAISS HNSW implementation is unavailable. |
 
-## Adaptive search
+## Backends and tuning
 
-1. Generate a seeded workload of normalized float32 vectors and independently sampled queries. Split queries in half. Compute exact top-k IDs once per split using Flat inner-product search.
-2. Measure Flat and plan the approximate searches. For IVF, limit `nlist` to the number of vectors divided by 39, with a minimum of one. Try the effective list count and half of it when they differ. Start `nprobe` near the square root of `nlist`. For HNSW, keep `M=32` and `efConstruction=80` and tune `efSearch` between `k` and 256 for the dashboard inputs.
-3. If recall misses the target, increase the search width. When a passing width is known, test the midpoint between the passing width and the largest known failing width. Stop when the bounds are adjacent, the search hits its limit, or five widths have been tested for the current build. Reuse the index when changing only the query-time parameter.
-4. Rank one candidate per family with the goal's rule and choose the tuning winner. If a family has no trial meeting the recall target, retain its highest-recall candidate for comparison. Measure these candidates on the held-out split. If the winner misses the target, recommend the exact baseline. Record the capability checks and decisions in the execution log.
+Flat scores every normalized vector by inner product. IVF assigns vectors to centroid-based inverted lists and searches the nearest `nprobe` lists. HNSW inserts nodes with randomized levels, links nearby nodes in each layer, and prunes neighbor lists as they grow. Its search descends greedily through the upper layers and explores the base layer with a bounded candidate queue. The NumPy implementation uses nearest-neighbor pruning and `M=16`, `efConstruction=48`. The FAISS implementation uses `M=32`, `efConstruction=80`. Both expose a tunable `efSearch`. [HNSW paper by Malkov and Yashunin](https://arxiv.org/abs/1603.09320)
 
-## Timing and metrics
+1. Generate seeded, normalized float32 vectors and independently generated queries. Split queries in half. Compute Flat's exact top-k IDs once per split.
+2. Measure Flat. Cap IVF's starting `nlist` at the data count divided by 39, with a minimum of one, and also try half that count when it differs. Start `nprobe` near the square root of `nlist`. Start HNSW `efSearch` at the requested value clamped to the range from `k` to 256 for dashboard inputs.
+3. Widen a search that misses the recall target. When a passing width is known, test a midpoint between it and the largest known failing width. Stop at adjacent bounds, the search limit, or five trials for the current build. A search-width change reuses the same built index.
+4. Rank the strongest configuration per family on the tuning split. The agent retains the highest-recall configuration for comparison if a family misses the target on all trials. Measure these configurations on the held-out split. Recommend Flat if the provisional winner misses held-out recall.
 
-- **Recall@k** is the fraction of exact top-k IDs retrieved, averaged across queries. Missing IDs reduce recall.
-- **Median and P95 latency** are computed from individual search-call durations after warm-up.
-- **Batch throughput** divides the batch query count by the median of three timed batch calls. The benchmark also measures each individual query three times.
-- **Index size** is the byte count of the serialized index and is displayed in MiB. FAISS uses its index serialization. The NumPy backend serializes vectors and the data structures needed by the index to an uncompressed NPZ archive.
-- **Build time** includes construction, training, and insertion. The build time is shared by trials that reuse an index. FAISS uses one OpenMP thread for the benchmark.
+## Metrics
 
-CSV rows have a tuning or held-out label so search decisions and the evaluation can be traced independently. Real application performance depends on the vector distribution, hardware, and query workload.
+| Metric | Definition |
+| --- | --- |
+| Recall@k | Average fraction of Flat's exact top-k IDs recovered per query |
+| Median and P95 latency | Median and 95th percentile of individual search durations, after warm-up |
+| Batch throughput | Number of queries divided by the median of three batch search durations, after warm-up |
+| Serialized size | Actual serialized index bytes, displayed in MiB. NumPy uses an uncompressed NPZ archive containing the data structures for that index. |
+| Build time | Duration of construction, training where applicable, and insertion |
+
+Each individual query is also timed three times. FAISS is configured with one OpenMP thread. Timing excludes serialization. Relative metrics use Flat on the same query split. Latency and size reduction are `100 × (Flat − candidate) / Flat`. Throughput gain is `100 × (candidate − Flat) / Flat`. Recall change is `100 × (candidate recall − Flat recall)` in percentage points. Zero-valued baselines have an undefined percentage change.
+

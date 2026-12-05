@@ -38,9 +38,9 @@ def test_ivf_measures_real_inverted_lists_without_faiss(monkeypatch):
 def test_faiss_hnsw_benchmark_when_supported():
     import pytest
 
-    from src.benchmark import HNSW, supported_indexes
+    from src.benchmark import HNSW, index_backend
 
-    if HNSW not in supported_indexes():
+    if index_backend(HNSW) != "FAISS":
         pytest.skip("FAISS HNSW extension is unavailable")
     vectors, queries = generate_vectors(500, 32)
     result = benchmark(HNSW, vectors, queries, ef_search=48)
@@ -49,6 +49,42 @@ def test_faiss_hnsw_benchmark_when_supported():
     assert 0 < result.recall <= 1
     assert result.index_bytes > vectors.nbytes
     assert result.throughput_qps > 0
+
+
+def test_numpy_hnsw_uses_a_layered_graph_and_tunable_search(monkeypatch):
+    import src.benchmark as tools
+    from src.hnsw import NumpyHNSW
+
+    monkeypatch.setattr(tools, "faiss", None)
+    vectors, queries = generate_vectors(400, 32)
+    suite = tools.BenchmarkSuite(vectors, 10)
+    workload = suite.prepare_queries(queries)
+    narrow = suite.measure(tools.HNSW, workload, search_width=10)
+    wide = suite.measure(tools.HNSW, workload, search_width=80)
+    index, _ = suite._get_index(tools.HNSW, 0)
+    assert isinstance(index, NumpyHNSW)
+    assert index.top_layer > 0
+    assert len(index.layers[0]) == len(vectors)
+    assert index.layers[1].keys() < index.layers[0].keys()
+    assert max(map(len, index.layers[0].values())) <= 2 * index.connectivity
+    assert narrow.backend == wide.backend == "NumPy"
+    assert 0 < narrow.recall < wide.recall <= 1
+    assert wide.recall >= 0.95
+    assert wide.index_bytes > vectors.nbytes
+    assert wide.throughput_qps > 0
+
+
+def test_baseline_gains_report_the_expected_signs_and_units():
+    from src.benchmark import BenchmarkResult
+
+    flat = BenchmarkResult("Flat", 2, 1, 0.1, 1, throughput_qps=100, p95_ms=4, index_bytes=100)
+    result = BenchmarkResult("IVF", 1, 0.75, 0.1, 2, throughput_qps=150, p95_ms=5, index_bytes=200)
+    assert result.improvement_over(flat) == {
+        "latency_reduction_pct": 50, "p95_reduction_pct": -25, "throughput_gain_pct": 50,
+        "size_reduction_pct": -100, "recall_change_pp": -25,
+    }
+    empty = BenchmarkResult("Flat", 0, 1, 0, 0)
+    assert result.improvement_over(empty)["latency_reduction_pct"] is None
 
 
 def test_invalid_k_is_rejected():
