@@ -1,0 +1,19 @@
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#3469BF"
+backgroundColor = "#101925"
+secondaryBackgroundColor = "#1A293B"
+textColor = "#EDF3F9"
+borderColor = "#37495D"
+baseRadius = "0.65rem"
+paddingTop = "1.25rem"
+headingFontSizes = ["2.2rem", "1.65rem", "1.25rem", "1.1rem", "1rem", "0.9rem"]
+metricValueFontSize = "1.8rem"
+chartCategoricalColors = ["#66BBED", "#6FD6AA", "#F1B567"]
+
+[theme.sidebar]
+backgroundColor = "#152233"
+secondaryBackgroundColor = "#22354B"
